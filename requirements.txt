@@ -1,0 +1,13 @@
+# Stage 1 ingestion toolchain (CPU-only). ffmpeg/ffprobe must also be on PATH.
+# Install torch CPU wheels first so demucs never pulls CUDA builds:
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+numpy
+pillow
+soundfile
+pyloudnorm
+librosa
+matplotlib
+demucs
+faster-whisper
+scenedetect
+opencv-python-headless
