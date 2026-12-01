@@ -528,8 +528,23 @@ def stage_stems(ctx: dict) -> None:
     run(base + ["--device", "cpu", "-n", "htdemucs", "--int24", "-o", str(d), str(d / "mix.wav")],
         env={**os.environ, "CUDA_VISIBLE_DEVICES": ""})
     sep = d / "htdemucs" / "mix"
+    mix_info = sf.info(d / "mix.wav")
+    demucs_sr = sf.info(sep / "vocals.wav").samplerate      # htdemucs works/writes at 44.1 kHz
     for stem in ("vocals", "drums", "bass", "other"):
-        shutil.move(str(sep / f"{stem}.wav"), str(d / f"{stem}.wav"))
+        dst = d / f"{stem}.wav"
+        if demucs_sr == AUDIO_SR:
+            shutil.move(str(sep / f"{stem}.wav"), str(dst))
+        else:
+            # back to the corpus clock: 48 kHz / 24-bit, same resampler as mix.wav (ffmpeg swr default)
+            run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(sep / f"{stem}.wav"),
+                 "-acodec", "pcm_s24le", "-ar", str(AUDIO_SR), "-ac", "2", str(dst)])
+        y, _ = sf.read(dst, dtype="float64", always_2d=True)
+        if len(y) != mix_info.frames:                           # sample-exact alignment with mix.wav
+            if abs(len(y) - mix_info.frames) > int(0.01 * AUDIO_SR):
+                raise RuntimeError(f"{vid}: stem {stem} length {len(y)} vs mix {mix_info.frames}")
+            y = y[:mix_info.frames] if len(y) > mix_info.frames else \
+                np.vstack([y, np.zeros((mix_info.frames - len(y), y.shape[1]))])
+            sf.write(dst, y, AUDIO_SR, subtype="PCM_24")
     shutil.rmtree(d / "htdemucs")
     data = {s: sf.read(d / f"{s}.wav", dtype="float64")[0] for s in ("drums", "bass", "other")}
     music = data["drums"] + data["bass"] + data["other"]
@@ -542,6 +557,8 @@ def stage_stems(ctx: dict) -> None:
     rdb = 10 * math.log10(max(1e-20, float((resid ** 2).mean())) / max(1e-20, float((mix[:m] ** 2).mean())))
     write_json(d / "stems_info.json", {
         "model": "htdemucs", "device": "cpu", "bit_depth": 24, "sample_rate": AUDIO_SR,
+        "demucs_native_sample_rate": demucs_sr,
+        "resampled_to_48k": demucs_sr != AUDIO_SR,
         "stems": ["vocals", "drums", "bass", "other"],
         "derived": {"music": "drums + bass + other (all non-vocal content: music + foley + sfx + ambience)"},
         "music_sum_peak": peak, "music_clipped": peak > 1.0,
@@ -650,6 +667,8 @@ def _plot_tracks(path: Path, tracks: list[tuple[str, np.ndarray]], sr: int, n: i
         spf = sr / fps
         # per-frame min/max envelope -> exact frame alignment on the x axis
         edges = (np.arange(n + 1) * spf).astype(int)
+        if len(mono) < edges[-1]:                     # audio ends before the last video frame
+            mono = np.concatenate([mono, np.zeros(edges[-1] - len(mono))])
         mins = np.array([mono[a:b].min() if b > a else 0 for a, b in zip(edges[:-1], edges[1:])])
         maxs = np.array([mono[a:b].max() if b > a else 0 for a, b in zip(edges[:-1], edges[1:])])
         x = np.arange(n)
